@@ -5,6 +5,7 @@
     <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover" />
     <meta name="color-scheme" content="dark" />
     <link rel="icon" href="data:," />
+    <link rel="icon" href="/favicon.svg" type="image/svg+xml">
     <title>Space Shooter</title>
     <link rel="preconnect" href="https://fonts.googleapis.com" />
     <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
@@ -72,6 +73,14 @@
         font-size: 0.85rem; color: var(--muted);
       }
       .best-chip strong { color: var(--accent); font-family: "Orbitron", monospace; font-size: 0.95rem; }
+      .music-chip {
+        min-height: 40px; display: inline-flex; align-items: center;
+        padding: 8px 14px; border-radius: 999px; cursor: pointer;
+        border: 1px solid var(--panel-line); background: var(--panel);
+        color: var(--ink); font-family: "Inter", sans-serif;
+        font-size: 0.85rem; font-weight: 600;
+      }
+      .music-chip:hover { border-color: var(--accent); color: var(--accent); }
       h1.title {
         font-family: "Orbitron", "Inter", sans-serif;
         font-weight: 900; letter-spacing: 0.14em;
@@ -249,8 +258,9 @@
     <div class="nebula" aria-hidden="true"></div>
     <div class="wrap">
       <header class="top">
-        <a class="back" href="https://vibecodingtry.github.io/">&larr; Semua Game</a>
+        <a class="back" href="index.html">&larr; Semua Game</a>
         <div class="best-chip">Skor Terbaik <strong id="bestTop">0</strong></div>
+        <button class="music-chip" id="musicBtn" type="button" aria-pressed="false">Musik: Nyala</button>
       </header>
 
       <h1 class="title">SPACE <span>SHOOTER</span></h1>
@@ -418,6 +428,134 @@
         if (soundOn) ensureAudio();
       });
 
+      /* ================= Background music (original chiptune, pure WebAudio) =================
+         Epic space-synth loop composed for this game: A-minor progression
+         Am - F - C - G - Am - F - Dm - E at 132 BPM, 16th-note sequencer
+         with lookahead scheduling. No audio files, no borrowed melodies. */
+      var musicMuted = false;
+      var Music = (function () {
+        var timer = null, step = 0, nextTime = 0, playing = false;
+        var gainNode = null, noiseBuf = null;
+        var BPM = 132;
+        var STEP_DUR = 60 / BPM / 4; // one 16th note
+        var TOTAL_STEPS = 128; // 8 bars x 16 steps
+        var CHORDS = [
+          { root: 45, arp: [57, 60, 64, 69] }, // Am
+          { root: 41, arp: [53, 57, 60, 65] }, // F
+          { root: 48, arp: [55, 60, 64, 67] }, // C
+          { root: 43, arp: [55, 59, 62, 67] }, // G
+          { root: 45, arp: [57, 60, 64, 69] }, // Am
+          { root: 41, arp: [53, 57, 60, 65] }, // F
+          { root: 38, arp: [50, 53, 57, 62] }, // Dm
+          { root: 40, arp: [52, 56, 59, 64] }  // E
+        ];
+        // Lead melody (MIDI notes, 0 = let previous note ring). Original line.
+        var LEAD = [
+          [69, 0, 0, 72, 0, 0, 76, 0, 74, 0, 72, 0, 69, 0, 0, 0],
+          [69, 0, 0, 0, 72, 0, 0, 77, 0, 0, 76, 0, 72, 0, 69, 0],
+          [72, 0, 0, 0, 76, 0, 0, 79, 0, 0, 76, 0, 72, 0, 0, 0],
+          [74, 0, 0, 0, 71, 0, 0, 74, 0, 79, 0, 76, 74, 0, 0, 0],
+          [81, 0, 0, 0, 76, 0, 0, 0, 79, 0, 0, 76, 72, 0, 74, 0],
+          [77, 0, 0, 81, 0, 0, 77, 0, 76, 0, 0, 0, 72, 0, 0, 0],
+          [74, 0, 0, 0, 77, 0, 0, 74, 72, 0, 74, 0, 69, 0, 0, 0],
+          [76, 0, 0, 0, 71, 0, 0, 0, 68, 0, 71, 0, 76, 0, 0, 0]
+        ];
+        var BASS_PAT = [0, 0, 12, 0, 0, 7, 12, 7]; // per 8th note: root / octave / fifth drive
+        function freq(m) { return 440 * Math.pow(2, (m - 69) / 12); }
+        function ensureNodes() {
+          if (!audioCtx) return false;
+          if (!gainNode) {
+            gainNode = audioCtx.createGain();
+            gainNode.gain.value = musicMuted ? 0 : 0.9;
+            gainNode.connect(audioCtx.destination);
+            var len = Math.floor(audioCtx.sampleRate * 0.5);
+            noiseBuf = audioCtx.createBuffer(1, len, audioCtx.sampleRate);
+            var d = noiseBuf.getChannelData(0);
+            for (var i = 0; i < len; i++) d[i] = Math.random() * 2 - 1;
+          }
+          return true;
+        }
+        function tone(m, t, dur, type, vol) {
+          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = type;
+          o.frequency.value = freq(m);
+          g.gain.setValueAtTime(vol, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          o.connect(g); g.connect(gainNode);
+          o.start(t); o.stop(t + dur + 0.03);
+        }
+        function kick(t) {
+          var o = audioCtx.createOscillator(), g = audioCtx.createGain();
+          o.type = "sine";
+          o.frequency.setValueAtTime(130, t);
+          o.frequency.exponentialRampToValueAtTime(38, t + 0.11);
+          g.gain.setValueAtTime(0.20, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + 0.13);
+          o.connect(g); g.connect(gainNode);
+          o.start(t); o.stop(t + 0.15);
+        }
+        function noiseHit(t, dur, vol, freqHz, type) {
+          var src = audioCtx.createBufferSource(); src.buffer = noiseBuf;
+          src.playbackRate.value = 0.9 + Math.random() * 0.2;
+          var f = audioCtx.createBiquadFilter(); f.type = type; f.frequency.value = freqHz;
+          var g = audioCtx.createGain();
+          g.gain.setValueAtTime(vol, t);
+          g.gain.exponentialRampToValueAtTime(0.0001, t + dur);
+          src.connect(f); f.connect(g); g.connect(gainNode);
+          src.start(t); src.stop(t + dur + 0.02);
+        }
+        function scheduleStep(s, t) {
+          var bar = Math.floor(s / 16) % 8, st = s % 16;
+          var ch = CHORDS[bar];
+          var lead = LEAD[bar][st];
+          if (lead) tone(lead, t, STEP_DUR * 1.9, "square", 0.05);
+          if (st % 2 === 0) tone(ch.root + BASS_PAT[st / 2], t, STEP_DUR * 1.7, "sawtooth", 0.055);
+          tone(ch.arp[st % 4], t, STEP_DUR * 0.95, "triangle", 0.026);
+          if (st % 8 === 0) kick(t);
+          if (st === 4 || st === 12) noiseHit(t, 0.09, 0.05, 1800, "bandpass");
+          if (st % 2 === 1) noiseHit(t, 0.03, 0.014, 7000, "highpass");
+        }
+        function tick() {
+          if (!audioCtx) return;
+          while (nextTime < audioCtx.currentTime + 0.12) {
+            scheduleStep(step, nextTime);
+            nextTime += STEP_DUR;
+            step = (step + 1) % TOTAL_STEPS;
+          }
+        }
+        return {
+          start: function () {
+            if (playing || !ensureNodes()) return;
+            if (audioCtx.state === "suspended") audioCtx.resume();
+            playing = true;
+            nextTime = audioCtx.currentTime + 0.06;
+            timer = setInterval(tick, 27);
+          },
+          pause: function () {
+            if (timer) { clearInterval(timer); timer = null; }
+            playing = false; // step position kept, so resume continues the loop
+          },
+          stop: function () {
+            if (timer) { clearInterval(timer); timer = null; }
+            playing = false;
+            step = 0;
+          },
+          setMuted: function (m) {
+            if (gainNode && audioCtx) {
+              gainNode.gain.setTargetAtTime(m ? 0 : 0.9, audioCtx.currentTime, 0.03);
+            }
+          }
+        };
+      })();
+
+      var musicBtn = $("musicBtn");
+      musicBtn.addEventListener("click", function () {
+        musicMuted = !musicMuted;
+        musicBtn.textContent = musicMuted ? "Musik: Mati" : "Musik: Nyala";
+        musicBtn.setAttribute("aria-pressed", musicMuted ? "true" : "false");
+        Music.setMuted(musicMuted);
+      });
+
       /* ================= Starfield (parallax + twinkle) ================= */
       var starLayers = [];
       (function makeStars() {
@@ -524,6 +662,9 @@
         pauseBtn.disabled = (s !== "playing" && s !== "paused");
         pauseBtn.textContent = s === "paused" ? "Lanjutkan" : "Jeda (P)";
         restartBtn.disabled = (s === "menu");
+        if (s === "playing") Music.start();
+        else if (s === "paused") Music.pause();
+        else Music.stop();
       }
       function startGame() {
         ensureAudio();
